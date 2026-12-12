@@ -45,7 +45,13 @@ def _save_restore_token(token: str) -> None:
 
 
 class PortalSession:
-    """One ScreenCast session: source selection + PipeWire remote fd."""
+    """One ScreenCast session: source selection + PipeWire remote fd.
+
+    Uses the *shared* session-bus connection and the default main context —
+    so it must be driven from the main GTK thread: the waiting loop iterates
+    the default context (a nested loop), which keeps the UI alive and
+    dispatches the portal responses deterministically.
+    """
 
     def __init__(self) -> None:
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -71,6 +77,25 @@ class PortalSession:
         )
         self.session_handle: str | None = None
         self.pipewire_fd: int | None = None
+
+    def close(self) -> None:
+        """Close the portal session (Session.Close) — frees the restore state."""
+        if not self.session_handle:
+            return
+        try:
+            self.bus.call_sync(
+                PORTAL_NAME,
+                self.session_handle,
+                "org.freedesktop.portal.Session",
+                "Close",
+                None,
+                None,
+                Gio.DBusCallFlags.NONE,
+                -1,
+                None,
+            )
+        except Exception:
+            pass
 
     def _on_response(self, conn, sender, path, iface, sig, params) -> None:
         code, results = params.unpack()
@@ -273,7 +298,11 @@ class CaptureTrack(VideoStreamTrack):
 
 
 class CaptureManager:
-    """Manages the portal session and all running monitor captures."""
+    """Manages the portal session and all running monitor captures.
+
+    start()/stop() must be called from the main GTK thread (portal D-Bus);
+    stream_info() is safe from any thread.
+    """
 
     def __init__(self, settings, on_change=None):
         Gst.init(None)
@@ -318,10 +347,13 @@ class CaptureManager:
                 pass
         self.captures = []
         self.tracks = {}
+        if self.session is not None:
+            self.session.close()
         self.session = None
 
     def stream_info(self) -> list[dict]:
-        return [
-            {"id": c.label, "label": c.label, "width": c.width, "height": c.height}
-            for c in self.captures
-        ]
+        with self._lock:
+            return [
+                {"id": c.label, "label": c.label, "width": c.width, "height": c.height}
+                for c in self.captures
+            ]

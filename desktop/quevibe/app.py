@@ -21,7 +21,8 @@ log = logging.getLogger("quevibe")
 
 
 class Backend:
-    """Runs the asyncio server in its own thread; the UI calls via run_coroutine_threadsafe."""
+    """Server thread runs asyncio; the *sharing* state machine runs on the
+    main GTK thread (portal D-Bus needs the default main context)."""
 
     def __init__(self, settings: Settings, on_status=None):
         self.settings = settings
@@ -31,6 +32,10 @@ class Backend:
         self.announcer = Announcer(settings.port)
         self.capture: CaptureManager | None = None
         self.server: QueVibeServer | None = None
+        # main-thread-only sharing state
+        self._desired = False
+        self._current = False
+        self._busy = False
         self._thread.start()
 
     def _run(self) -> None:
@@ -40,41 +45,44 @@ class Backend:
             self.settings, self.capture, self._name, loop=self.loop
         )
         self.loop.run_until_complete(self.server.start())
-        if self.settings.enabled:
-            self.loop.run_until_complete(self.start_sharing())
         self.loop.run_forever()
 
     def _name(self) -> str:
         return self.settings.name.strip() or hostname()
 
-    def call(self, coro):
-        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+    def request(self, on: bool) -> None:
+        """Main thread only: set the desired sharing state and schedule apply."""
+        self._desired = on
+        if not self._busy:
+            self._busy = True
+            GLib.idle_add(self._apply)
 
-    async def start_sharing(self) -> None:
+    def _apply(self) -> bool:
+        """Runs on the main thread; a nested iteration keeps the UI alive
+        while the portal dialog (or token restore) is being confirmed."""
         try:
-            def _do():
-                self.capture.start()
-            await self.loop.run_in_executor(None, _do)
-            ips = await self.loop.run_in_executor(
-                None, self.announcer.start, self._name(), self.settings.monitors,
-                self.settings.tailscale,
-            )
-            self._status(f"Sharing on: {ips['lan_ip']}"
-                         + (f" / tailscale {ips['ts_ip']}" if ips["ts_ip"] else ""))
+            while self._desired != self._current:
+                if self._desired:
+                    self.capture.start()
+                    ips = self.announcer.start(
+                        self._name(), self.settings.monitors, self.settings.tailscale
+                    )
+                    self._current = True
+                    self._status(
+                        f"Sharing on: {ips['lan_ip']}"
+                        + (f" / tailscale {ips['ts_ip']}" if ips["ts_ip"] else "")
+                    )
+                else:
+                    self.capture.stop()
+                    self.announcer.stop()
+                    self._current = False
+                    self._status("Sharing off")
         except Exception as e:
-            log.exception("start_sharing failed")
+            log.exception("sharing state change failed")
             self._status(f"Error: {e}")
-
-    async def stop_sharing(self) -> None:
-        try:
-            def _do():
-                self.capture.stop()
-            await self.loop.run_in_executor(None, _do)
-            await self.loop.run_in_executor(None, self.announcer.stop)
-            self._status("Sharing off")
-        except Exception as e:
-            log.exception("stop_sharing failed")
-            self._status(f"Error: {e}")
+        finally:
+            self._busy = False
+        return GLib.SOURCE_REMOVE
 
     def _on_capture_change(self) -> None:
         if self.server is not None:
@@ -186,9 +194,8 @@ class QueVibeWindow(Adw.ApplicationWindow):
         active = switch.get_active()
         self.settings.enabled = active
         save(self.settings)
-        self.title.set_subtitle("starting…" if active else "not sharing")
-        coro = self.backend.start_sharing() if active else self.backend.stop_sharing()
-        self.backend.call(coro)
+        self.title.set_subtitle("starting…" if active else "stopping…")
+        self.backend.request(active)
 
     def _on_video_changed(self, *_args) -> None:
         self.settings.monitors = int(self.spin_monitors.get_value())
@@ -199,13 +206,13 @@ class QueVibeWindow(Adw.ApplicationWindow):
         save(self.settings)
         # live change: restart capture, clients get the new stream list
         if self.settings.enabled:
-            self.backend.call(self.backend.start_sharing())
+            self.backend.request(True)
 
     def _on_net_changed(self, *_args) -> None:
         self.settings.tailscale = self.switch_ts.get_active()
         save(self.settings)
         if self.settings.enabled:
-            self.backend.call(self.backend.start_sharing())
+            self.backend.request(True)
 
     def _on_status(self, text: str) -> bool:
         if text.startswith("Error:"):
@@ -242,11 +249,15 @@ class QueVibeApp(Adw.Application):
         if win is None:
             win = QueVibeWindow(self, self.settings, self.backend)
         win.present()
+        # auto-start after the window is up — the portal needs a fully
+        # activated app for the share dialog / token restore to work
+        if self.settings.enabled:
+            GLib.idle_add(self.backend.request, True)
 
     def do_shutdown(self) -> None:
-        if self.settings.enabled:
+        if self.backend.capture is not None:
             try:
-                self.backend.call(self.backend.stop_sharing()).result(timeout=5)
+                self.backend.capture.stop()
             except Exception:
                 pass
         self.backend.announcer.stop()
