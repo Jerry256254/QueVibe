@@ -54,7 +54,7 @@ The first start shows the GNOME portal dialog — approve it.
 Two clients, pick one:
 
 - **Native Android app** (`quest-android/`) — installs as a 2D windowed app,
-  APK built by CI with **no Unity license**: download `QueVibe-Quest-0.2.0.apk`
+  APK built by CI with **no Unity license**: download `QueVibe-Quest-0.2.1.apk`
   from [releases](https://github.com/Jerry256254/QueVibe/releases) and sideload
   (`adb install` or SideQuest). See [quest-android/README.md](quest-android/README.md).
 - **Unity VR app** (`quest/`) — floating multi-window panels in 3D space; built

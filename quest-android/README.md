@@ -12,12 +12,12 @@ video, with buttons to switch between monitors.
 
 ## Install on Quest
 
-Download `QueVibe-Quest-0.2.0.apk` from
+Download `QueVibe-Quest-0.2.1.apk` from
 [releases](https://github.com/Jerry256254/QueVibe/releases) (built by the
 `Build Quest APK (Gradle)` workflow), then sideload it:
 
 ```bash
-adb install QueVibe-Quest-0.2.0.apk   # Quest in developer mode, USB/WiFi adb
+adb install QueVibe-Quest-0.2.1.apk   # Quest in developer mode, USB/WiFi adb
 ```
 
 Or via [SideQuest](https://sidequestvr.com). The app appears as "QueVibe".

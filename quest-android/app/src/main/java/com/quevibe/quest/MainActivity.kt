@@ -41,8 +41,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /** A PC found via mDNS (_quevibe._tcp). */
-class PcInfo(val name: String, val host: String, val port: Int, val monitors: Int) {
-    val key: String get() = name + host + port
+class PcInfo(
+    val name: String,
+    val lanIp: String,
+    val tsIp: String,      // empty when the PC does not publish Tailscale
+    val port: Int,
+    val monitors: Int,
+) {
+    val key: String get() = name + lanIp + tsIp + port
 }
 
 /**
@@ -82,6 +88,7 @@ class MainActivity : Activity() {
     private var factory: PeerConnectionFactory? = null
     private var peer: PeerConnection? = null
     private var pendingStreamCount = 1
+    private var sessionUp = false
     private val tracks = mutableListOf<VideoTrack>()
     private var currentTrack: VideoTrack? = null
 
@@ -137,7 +144,8 @@ class MainActivity : Activity() {
                 ?: layoutInflater.inflate(R.layout.list_item_pc, parent, false)
             val pc = pcsList[position]
             v.findViewById<TextView>(R.id.pcName).text = pc.name
-            v.findViewById<TextView>(R.id.pcHost).text = "${pc.host}:${pc.port}"
+            val hostLine = if (pc.tsIp.isNotEmpty()) "${pc.lanIp}:${pc.port} · ts" else "${pc.lanIp}:${pc.port}"
+            v.findViewById<TextView>(R.id.pcHost).text = hostLine
             v.findViewById<TextView>(R.id.pcMon).text =
                 if (pc.monitors == 1) "1 monitor" else "${pc.monitors} monitors"
             return v
@@ -205,9 +213,9 @@ class MainActivity : Activity() {
 
             val name = attr("name") ?: info.serviceName ?: "PC"
             val lan = attr("lan_ip") ?: host
-            val ts = attr("ts_ip")
+            val ts = attr("ts_ip") ?: ""
             val monitors = attr("monitors")?.toIntOrNull() ?: 1
-            val pc = PcInfo(name, ts ?: lan, info.port, monitors)
+            val pc = PcInfo(name, lan, ts, info.port, monitors)
             pcs[pc.key] = pc
             post { refreshList() }
         }
@@ -215,13 +223,32 @@ class MainActivity : Activity() {
 
     // ---------- signaling (WebSocket) ----------
 
+    /** Connection candidates, LAN first — Tailscale only as a fallback. */
+    private fun candidates(pc: PcInfo): List<String> =
+        linkedSetOf(pc.lanIp, pc.tsIp).filter { it.isNotEmpty() }.toList()
+
     private fun connectTo(pc: PcInfo) {
         closePeer()
         tracks.clear()
         streamBar.removeAllViews()
-        setState("Connecting to ${pc.host}:${pc.port}…")
-        val url = "ws://${pc.host}:${pc.port}/ws"
-        ws = http.newWebSocket(Request.Builder().url(url).build(), SignalListener())
+        tryConnect(pc, candidates(pc), 0)
+    }
+
+    private fun tryConnect(pc: PcInfo, hosts: List<String>, index: Int) {
+        if (index >= hosts.size) {
+            setState(
+                "Connection failed — ${pc.name} unreachable on LAN and Tailscale",
+                COLOR_DANGER,
+            )
+            return
+        }
+        val host = hosts[index]
+        setState("Connecting to ${pc.name} ($host:${pc.port})…")
+        val url = "ws://$host:${pc.port}/ws"
+        ws = http.newWebSocket(
+            Request.Builder().url(url).build(),
+            SignalListener(pc, hosts, index),
+        )
     }
 
     private fun send(payload: JSONObject) {
@@ -231,7 +258,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class SignalListener : WebSocketListener() {
+    private inner class SignalListener(
+        private val pc: PcInfo,
+        private val hosts: List<String>,
+        private val index: Int,
+    ) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             send(JSONObject().put("type", "hello").put("name", "Quest/${Build.MODEL}"))
             send(JSONObject().put("type", "connect"))
@@ -242,7 +273,14 @@ class MainActivity : Activity() {
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            post { setState("Connection failed: ${t.message}", COLOR_DANGER) }
+            post {
+                if (sessionUp) {
+                    setState("Disconnected: ${t.message}", COLOR_DANGER)
+                } else {
+                    // try the next candidate (e.g. LAN failed -> Tailscale)
+                    tryConnect(pc, hosts, index + 1)
+                }
+            }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -261,7 +299,10 @@ class MainActivity : Activity() {
                 val arr: JSONArray? = msg.optJSONArray("streams")
                 pendingStreamCount = maxOf(1, arr?.length() ?: 1)
             }
-            "offer" -> post { startPeer(msg.optString("sdp")) }
+            "offer" -> {
+                sessionUp = true
+                post { startPeer(msg.optString("sdp")) }
+            }
             "ice" -> {
                 val c = msg.optJSONObject("candidate") ?: return
                 val candidateStr = c.optString("candidate")
@@ -432,6 +473,7 @@ class MainActivity : Activity() {
     }
 
     private fun closePeer() {
+        sessionUp = false
         currentTrack?.let { runCatching { it.removeSink(render) } }
         currentTrack = null
         runCatching { peer?.close() }
