@@ -65,12 +65,13 @@ Two clients, pick one:
 ## Rebuilding the RPM
 
 ```bash
-mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-tar --transform 's,^desktop,quevibe-desktop-0.1.0,' \
-    -czf ~/rpmbuild/SOURCES/quevibe-desktop-0.1.0.tar.gz desktop
-cp rpm/quevibe-desktop.spec ~/rpmbuild/SPECS/
-rpmbuild -ba ~/rpmbuild/SPECS/quevibe-desktop.spec
+./rpm/build.sh
 ```
+
+The build script vendors the Python stack (aiortc, av/PyAV with bundled
+ffmpeg+x264, cryptography, …) into the package, so the RPM's runtime
+dependencies are only packages from **official Fedora repositories** and
+`sudo dnf install ./quevibe-desktop-*.rpm` pulls everything automatically.
 
 ## Notes
 
