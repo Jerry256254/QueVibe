@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=QueVibe
+Comment=Stream GNOME screens to a Meta Quest
+Exec=quevibe-desktop
+Type=Application
+Icon=video-display
+Categories=Network;Utility;
+Keywords=quest;stream;screen;vr;

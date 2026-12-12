@@ -1,0 +1,266 @@
+"""Screen capture via xdg-desktop-portal (ScreenCast) + PipeWire/GStreamer.
+
+Each selected monitor runs as its own GStreamer pipeline (pipewiresrc -> I420
+appsink) and as its own aiortc VideoStreamTrack — on the Quest that becomes
+one window.
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+from fractions import Fraction
+
+import numpy as np
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst  # noqa: E402
+
+import av  # noqa: E402
+from aiortc import VideoStreamTrack  # noqa: E402
+
+PORTAL_NAME = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+SCREENSHOT_IFACE = "org.freedesktop.portal.ScreenCast"
+
+
+class PortalSession:
+    """One ScreenCast session: source selection + PipeWire remote fd."""
+
+    def __init__(self) -> None:
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.ctx = GLib.MainContext.default()
+        self._pending: dict[str, dict] = {}
+        self.bus.signal_subscribe(
+            PORTAL_NAME,
+            "org.freedesktop.portal.Request",
+            "Response",
+            None,
+            None,
+            Gio.DBusSignalFlags.NONE,
+            self._on_response,
+        )
+        self.proxy = Gio.DBusProxy.new_sync(
+            self.bus,
+            Gio.DBusProxyFlags.NONE,
+            None,
+            PORTAL_NAME,
+            PORTAL_PATH,
+            SCREENSHOT_IFACE,
+            None,
+        )
+        self.session_handle: str | None = None
+        self.pipewire_fd: int | None = None
+
+    def _on_response(self, conn, sender, path, iface, sig, params) -> None:
+        code, results = params.unpack()
+        waiter = self._pending.get(path)
+        if waiter is not None:
+            waiter["code"] = code
+            waiter["results"] = results
+            waiter["event"].set()
+
+    def _call(self, method: str, params) -> dict:
+        req = self.proxy.call_sync(
+            method, params, Gio.DBusCallFlags.NONE, -1, None
+        ).unpack()[0]
+        ev = threading.Event()
+        self._pending[req] = {"event": ev}
+        while not ev.wait(0.05):
+            self.ctx.iteration(True)
+        return self._pending.pop(req)
+
+    def create(self) -> None:
+        tok = f"quevibe_{GLib.random_int()}"
+        r = self._call(
+            "CreateSession",
+            GLib.Variant(
+                "(a{sv})",
+                ({"handle_token": GLib.Variant("s", tok),
+                  "session_handle_token": GLib.Variant("s", tok)},),
+            ),
+        )
+        if r["code"] != 0:
+            raise RuntimeError(f"CreateSession failed: {r}")
+        self.session_handle = r["results"]["session_handle"]
+
+    def select_and_start(self, cursor_mode: int = 2) -> list:
+        """Select all monitors and start streaming. Returns [(node_id, props)]."""
+        opts = {
+            "types": GLib.Variant("u", 1),           # 1 = monitor
+            "multiple": GLib.Variant("b", True),
+            "cursor_mode": GLib.Variant("u", cursor_mode),  # 2 = embedded
+            "persist_mode": GLib.Variant("u", 2),
+        }
+        self._call(
+            "SelectSources",
+            GLib.Variant("(oa{sv})", (self.session_handle, opts)),
+        )
+        r = self._call("Start", GLib.Variant("(sa{sv})", ("", {})))
+        if r["code"] != 0:
+            raise RuntimeError(f"ScreenCast Start failed: {r}")
+        return r["results"]["streams"]
+
+    def open_pipewire_remote(self) -> int:
+        res, fd_list = self.bus.call_with_unix_fd_list_sync(
+            PORTAL_NAME,
+            PORTAL_PATH,
+            SCREENSHOT_IFACE,
+            "OpenPipeWireRemote",
+            GLib.Variant("(oa{sv})", (self.session_handle, {})),
+            GLib.VariantType("(h)"),
+            Gio.DBusCallFlags.NONE,
+            -1,
+            None,
+            None,
+        )
+        self.pipewire_fd = fd_list.get(res.unpack()[0])
+        return self.pipewire_fd
+
+
+class MonitorCapture:
+    """GStreamer pipeline for one monitor -> I420 frames from appsink."""
+
+    def __init__(self, node_id: str, label: str, fd: int | None,
+                 width: int, height: int, fps: int):
+        self.node_id = str(node_id)
+        self.label = label
+        self.width = width
+        self.height = height
+        self.fps = fps
+
+        pipe = Gst.Pipeline.new(f"quevibe-{label}")
+        src = Gst.ElementFactory.make("pipewiresrc", "src")
+        if src is None:
+            raise RuntimeError("pipewiresrc not available (gstreamer1-plugins-good?)")
+        # The portal returns its own fd; if pipewiresrc supports it, use it,
+        # otherwise the classic path=<node_id>.
+        if fd is not None:
+            try:
+                src.set_property("fd", fd)
+            except Exception:
+                src.set_property("path", self.node_id)
+        else:
+            src.set_property("path", self.node_id)
+
+        conv = Gst.ElementFactory.make("videoconvert", "conv")
+        scale = Gst.ElementFactory.make("videoscale", "scale")
+        caps = Gst.ElementFactory.make("capsfilter", "caps")
+        caps.set_property(
+            "caps",
+            Gst.Caps.from_string(
+                f"video/x-raw,format=I420,width={width},height={height},"
+                f"framerate={fps}/1"
+            ),
+        )
+        sink = Gst.ElementFactory.make("appsink", "sink")
+        sink.set_property("max-buffers", 2)
+        sink.set_property("drop", True)
+        sink.set_property("sync", False)
+
+        for el in (src, conv, scale, caps, sink):
+            pipe.add(el)
+        if not Gst.Element.link_many(src, conv, scale, caps, sink):
+            raise RuntimeError("failed to link pipeline")
+
+        self.pipeline = pipe
+        self.sink = sink
+        pipe.set_state(Gst.State.PLAYING)
+
+    def pull_frame(self) -> np.ndarray | None:
+        """Return one I420 frame as ndarray (h*3/2, w), or None."""
+        sample = self.sink.emit("pull-sample")
+        if sample is None:
+            return None
+        buf = sample.get_buffer()
+        ok, mapinfo = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return None
+        try:
+            arr = np.frombuffer(mapinfo.data, dtype=np.uint8)
+            expected = self.width * self.height * 3 // 2
+            if arr.size < expected:
+                return None
+            return arr[:expected].reshape(self.height * 3 // 2, self.width).copy()
+        finally:
+            buf.unmap(mapinfo)
+
+    def stop(self) -> None:
+        self.pipeline.set_state(Gst.State.NULL)
+
+
+class CaptureTrack(VideoStreamTrack):
+    """aiortc video track fed with frames from MonitorCapture."""
+
+    def __init__(self, capture: MonitorCapture):
+        super().__init__()
+        self.capture = capture
+        self._pts = 0
+
+    async def recv(self) -> av.VideoFrame:
+        arr = None
+        while arr is None:
+            arr = self.capture.pull_frame()
+            if arr is None:
+                await asyncio.sleep(1.0 / max(1, self.capture.fps))
+        frame = av.VideoFrame.from_ndarray(arr, format="yuv420p")
+        frame.pts = self._pts
+        frame.time_base = Fraction(1, max(1, self.capture.fps))
+        self._pts += 1
+        return frame
+
+
+class CaptureManager:
+    """Manages the portal session and all running monitor captures."""
+
+    def __init__(self, settings, on_change=None):
+        Gst.init(None)
+        self.settings = settings
+        self.on_change = on_change
+        self.session: PortalSession | None = None
+        self.captures: list[MonitorCapture] = []
+        self.tracks: dict[str, CaptureTrack] = {}
+        self._lock = threading.Lock()
+
+    def start(self) -> None:
+        with self._lock:
+            self._stop_locked()
+            session = PortalSession()
+            session.create()
+            streams = session.select_and_start()
+            fd = session.open_pipewire_remote()
+            streams = streams[: max(1, self.settings.monitors)]
+            for node_id, props in streams:
+                label = f"monitor-{node_id}"
+                cap = MonitorCapture(
+                    node_id, label, fd,
+                    self.settings.width, self.settings.height, self.settings.fps,
+                )
+                self.captures.append(cap)
+                self.tracks[label] = CaptureTrack(cap)
+            self.session = session
+        if self.on_change:
+            self.on_change()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+        if self.on_change:
+            self.on_change()
+
+    def _stop_locked(self) -> None:
+        for cap in self.captures:
+            try:
+                cap.stop()
+            except Exception:
+                pass
+        self.captures = []
+        self.tracks = {}
+        self.session = None
+
+    def stream_info(self) -> list[dict]:
+        return [
+            {"id": c.label, "label": c.label, "width": c.width, "height": c.height}
+            for c in self.captures
+        ]

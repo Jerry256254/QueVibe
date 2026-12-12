@@ -1,0 +1,42 @@
+name: Build Quest APK
+
+# Builds the Unity Quest client (quest/) into an Android APK.
+# Requires these repository secrets (Unity license, free Personal license works):
+#   UNITY_LICENSE, UNITY_EMAIL, UNITY_PASSWORD
+#   https://game.ci/docs/github/builder
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build APK with Unity
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: Android
+          projectPath: quest
+          buildName: QueVibe
+          buildsPath: dist
+          androidBuildSystem: Gradle
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QueVibe-Android-APK
+          path: dist/**/*.apk
+
+      - name: Attach APK to GitHub release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*.apk

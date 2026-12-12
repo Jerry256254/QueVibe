@@ -1,0 +1,25 @@
+{
+  "dependencies": {
+    "com.unity.ide.rider": "3.0.31",
+    "com.unity.inputsystem": "1.11.2",
+    "com.unity.multiplayer.center": "1.0.0",
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.unity.render-pipelines.universal": "17.0.3",
+    "com.unity.textmeshpro": "3.0.9",
+    "com.unity.webrtc": "3.0.0-pre.8",
+    "com.unity.xr.interaction.toolkit": "3.0.5",
+    "com.unity.xr.openxr": "1.13.0",
+    "com.meta.xr.sdk.core": "74.0.0",
+    "com.meta.xr.sdk.interaction": "74.0.0",
+    "com.endel.nativewebsocket": "1.0.4"
+  },
+  "scopedRegistries": [
+    {
+      "name": "OpenUPM",
+      "url": "https://package.openupm.com",
+      "scopes": [
+        "com.endel.nativewebsocket"
+      ]
+    }
+  ]
+}
