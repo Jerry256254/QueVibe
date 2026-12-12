@@ -8,13 +8,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -43,30 +43,34 @@ import java.util.concurrent.TimeUnit
 /** A PC found via mDNS (_quevibe._tcp). */
 class PcInfo(val name: String, val host: String, val port: Int, val monitors: Int) {
     val key: String get() = name + host + port
-    override fun toString(): String = "$name ($host:$port, $monitors mon.)"
 }
 
 /**
- * QueVibe Quest client: discovers PCs over mDNS, connects over WebSocket
- * signaling, and renders the shared monitors as WebRTC video. On Horizon OS
- * this opens as a window (2D app), not fullscreen.
+ * QueVibe Quest client (Midnight theme): discovers PCs via mDNS, connects
+ * over WebSocket signaling, renders shared monitors as WebRTC video.
+ * On Horizon OS it opens as a windowed 2D app.
  */
 class MainActivity : Activity() {
 
     companion object {
         private const val SERVICE_TYPE = "_quevibe._tcp"
+        private const val COLOR_PAPER = 0xFF14100C.toInt()
+        private const val COLOR_ACCENT = 0xFFF5B54A.toInt()
+        private const val COLOR_DANGER = 0xFFE0684B.toInt()
     }
 
     private val main = Handler(Looper.getMainLooper())
 
+    private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var pcList: ListView
+    private lateinit var emptyState: View
     private lateinit var streamBar: LinearLayout
     private lateinit var render: SurfaceViewRenderer
 
     private var nsd: NsdManager? = null
     private val pcs = ConcurrentHashMap<String, PcInfo>()
-    private var adapter: ArrayAdapter<String>? = null
+    private var pcsList: List<PcInfo> = emptyList()
 
     private val http: OkHttpClient by lazy {
         OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
@@ -87,16 +91,16 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.status)
         pcList = findViewById(R.id.pcList)
+        emptyState = findViewById(R.id.emptyState)
         streamBar = findViewById(R.id.streamBar)
         render = findViewById(R.id.render)
 
-        adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
-        pcList.adapter = adapter
+        pcList.adapter = PcAdapter()
         pcList.setOnItemClickListener { _, _, position, _ ->
-            val list = sortedPcs()
-            if (position < list.size) connectTo(list[position])
+            if (position < pcsList.size) connectTo(pcsList[position])
         }
 
         eglBase = EglBase.create()
@@ -122,14 +126,52 @@ class MainActivity : Activity() {
 
     private fun post(r: Runnable) = main.post(r)
 
+    // ---------- PC list (cards) ----------
+
+    private inner class PcAdapter : BaseAdapter() {
+        override fun getCount() = pcsList.size
+        override fun getItem(position: Int) = pcsList[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = convertView
+                ?: layoutInflater.inflate(R.layout.list_item_pc, parent, false)
+            val pc = pcsList[position]
+            v.findViewById<TextView>(R.id.pcName).text = pc.name
+            v.findViewById<TextView>(R.id.pcHost).text = "${pc.host}:${pc.port}"
+            v.findViewById<TextView>(R.id.pcMon).text =
+                if (pc.monitors == 1) "1 monitor" else "${pc.monitors} monitors"
+            return v
+        }
+    }
+
+    private fun setState(text: String, dotColor: Int = COLOR_ACCENT) {
+        statusText.text = text
+        statusDot.background?.setTint(dotColor)
+    }
+
+    private fun refreshList() {
+        pcsList = pcs.values.sortedBy { it.name.lowercase() }
+        (pcList.adapter as BaseAdapter).notifyDataSetChanged()
+        pcList.visibility = if (pcsList.isEmpty()) View.GONE else View.VISIBLE
+        emptyState.visibility = if (pcsList.isEmpty()) View.VISIBLE else View.GONE
+        if (pcsList.isEmpty()) {
+            setState("Scanning for PCs… ($SERVICE_TYPE)")
+        } else {
+            setState(
+                if (pcsList.size == 1) "1 PC found — tap to connect"
+                else "${pcsList.size} PCs found — tap to connect"
+            )
+        }
+    }
+
     // ---------- discovery (mDNS) ----------
 
     private fun startDiscovery() {
-        statusText.text = "Scanning for PCs… ($SERVICE_TYPE)"
+        setState("Scanning for PCs… ($SERVICE_TYPE)")
         try {
             nsd?.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
         } catch (e: Exception) {
-            statusText.text = "mDNS failed: ${e.message}"
+            setState("mDNS failed: ${e.message}", COLOR_DANGER)
         }
     }
 
@@ -140,14 +182,12 @@ class MainActivity : Activity() {
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(serviceType: String?) {}
         override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
-            post { statusText.text = "mDNS start failed ($errorCode)" }
+            post { setState("mDNS start failed ($errorCode)", COLOR_DANGER) }
         }
         override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
-            // resolve serially; failures are non-fatal
             runCatching { nsd?.resolveService(serviceInfo, resolveListener) }
         }
         override fun onServiceLost(serviceInfo: NsdServiceInfo?) {
-            // best effort removal by service name
             pcs.entries.removeIf { it.value.name == serviceInfo?.serviceName }
             post { refreshList() }
         }
@@ -173,29 +213,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sortedPcs(): List<PcInfo> = pcs.values.sortedBy { it.name.lowercase() }
-
-    private fun refreshList() {
-        val list = sortedPcs()
-        val a = adapter ?: return
-        a.clear()
-        list.forEach { a.add(it.toString()) }
-        statusText.text = if (list.isEmpty())
-            "No PCs found — check that QueVibe desktop is sharing (LAN or Tailscale)."
-        else
-            "Found ${list.size} PC(s) — tap to connect"
-    }
-
     // ---------- signaling (WebSocket) ----------
 
     private fun connectTo(pc: PcInfo) {
         closePeer()
         tracks.clear()
         streamBar.removeAllViews()
-        statusText.text = "Connecting to ${pc.host}:${pc.port}…"
+        setState("Connecting to ${pc.host}:${pc.port}…")
         val url = "ws://${pc.host}:${pc.port}/ws"
-        val request = Request.Builder().url(url).build()
-        ws = http.newWebSocket(request, SignalListener(pc))
+        ws = http.newWebSocket(Request.Builder().url(url).build(), SignalListener())
     }
 
     private fun send(payload: JSONObject) {
@@ -205,7 +231,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class SignalListener(private val pc: PcInfo) : WebSocketListener() {
+    private inner class SignalListener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             send(JSONObject().put("type", "hello").put("name", "Quest/${Build.MODEL}"))
             send(JSONObject().put("type", "connect"))
@@ -216,11 +242,11 @@ class MainActivity : Activity() {
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            post { statusText.text = "Connection failed: ${t.message}" }
+            post { setState("Connection failed: ${t.message}", COLOR_DANGER) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            post { statusText.text = "Disconnected" }
+            post { setState("Disconnected") }
         }
     }
 
@@ -234,7 +260,6 @@ class MainActivity : Activity() {
             "welcome", "streams" -> {
                 val arr: JSONArray? = msg.optJSONArray("streams")
                 pendingStreamCount = maxOf(1, arr?.length() ?: 1)
-                // if a peer is already up, no renegotiation needed for v0.1
             }
             "offer" -> post { startPeer(msg.optString("sdp")) }
             "ice" -> {
@@ -274,11 +299,10 @@ class MainActivity : Activity() {
         config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         peer = f.createPeerConnection(config, PeerObserver())
             ?: run {
-                statusText.text = "Failed to create peer connection"
+                setState("Failed to create peer connection", COLOR_DANGER)
                 return
             }
 
-        // recvonly transceiver per expected monitor stream
         repeat(pendingStreamCount) {
             peer?.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
@@ -290,12 +314,16 @@ class MainActivity : Activity() {
             object : SdpObserver {
                 override fun onCreateSuccess(desc: SessionDescription?) {}
                 override fun onSetSuccess() { post { createAnswer() } }
-                override fun onCreateFailure(error: String?) { post { statusText.text = "offer error: $error" } }
-                override fun onSetFailure(error: String?) { post { statusText.text = "offer set error: $error" } }
+                override fun onCreateFailure(error: String?) {
+                    post { setState("Offer error: $error", COLOR_DANGER) }
+                }
+                override fun onSetFailure(error: String?) {
+                    post { setState("Offer set error: $error", COLOR_DANGER) }
+                }
             },
             SessionDescription(SessionDescription.Type.OFFER, offerSdp),
         )
-        statusText.text = "Negotiating…"
+        setState("Negotiating…")
     }
 
     private fun createAnswer() {
@@ -311,7 +339,7 @@ class MainActivity : Activity() {
                             }
                             override fun onCreateFailure(error: String?) {}
                             override fun onSetFailure(error: String?) {
-                                post { statusText.text = "local desc error: $error" }
+                                post { setState("Local description error: $error", COLOR_DANGER) }
                             }
                         },
                         desc,
@@ -319,7 +347,7 @@ class MainActivity : Activity() {
                 }
                 override fun onSetSuccess() {}
                 override fun onCreateFailure(error: String?) {
-                    post { statusText.text = "answer error: $error" }
+                    post { setState("Answer error: $error", COLOR_DANGER) }
                 }
                 override fun onSetFailure(error: String?) {}
             },
@@ -343,10 +371,12 @@ class MainActivity : Activity() {
         }
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-            if (state == PeerConnection.IceConnectionState.CONNECTED) {
-                post { statusText.text = "Connected — video streaming" }
-            } else if (state == PeerConnection.IceConnectionState.FAILED) {
-                post { statusText.text = "Connection failed (ICE)" }
+            when (state) {
+                PeerConnection.IceConnectionState.CONNECTED ->
+                    post { setState("Connected — streaming", COLOR_ACCENT) }
+                PeerConnection.IceConnectionState.FAILED ->
+                    post { setState("Connection failed (ICE)", COLOR_DANGER) }
+                else -> {}
             }
         }
 
@@ -371,16 +401,23 @@ class MainActivity : Activity() {
     private fun addTrack(track: VideoTrack) {
         if (tracks.contains(track)) return
         tracks.add(track)
+        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+
         val button = Button(this@MainActivity)
         button.text = "Monitor ${tracks.size}"
+        button.isAllCaps = false
+        button.background = getDrawable(R.drawable.bg_chip)
+        button.setTextColor(getColorStateList(R.color.chip_text))
+        button.setPadding(dp(16), dp(6), dp(16), dp(6))
+        button.textSize = 13f
         button.setOnClickListener { selectTrack(tracks.indexOf(track)) }
-        streamBar.addView(
-            button,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ),
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
         )
+        lp.marginEnd = dp(10)
+        streamBar.addView(button, lp)
+
         if (tracks.size == 1) selectTrack(0)
     }
 
@@ -389,7 +426,9 @@ class MainActivity : Activity() {
         currentTrack?.let { runCatching { it.removeSink(render) } }
         currentTrack = tracks[index]
         currentTrack?.addSink(render)
-        Toast.makeText(this, "Showing monitor ${index + 1}", Toast.LENGTH_SHORT).show()
+        for (i in 0 until streamBar.childCount) {
+            streamBar.getChildAt(i).isSelected = (i == index)
+        }
     }
 
     private fun closePeer() {

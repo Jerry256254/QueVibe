@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 
@@ -23,6 +25,23 @@ from aiortc import VideoStreamTrack  # noqa: E402
 PORTAL_NAME = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 SCREENSHOT_IFACE = "org.freedesktop.portal.ScreenCast"
+
+RESTORE_TOKEN_FILE = Path.home() / ".config" / "quevibe" / "restore_token"
+
+
+def _load_restore_token() -> str:
+    try:
+        return RESTORE_TOKEN_FILE.read_text().strip()
+    except OSError:
+        return ""
+
+
+def _save_restore_token(token: str) -> None:
+    try:
+        RESTORE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RESTORE_TOKEN_FILE.write_text(token)
+    except OSError:
+        pass
 
 
 class PortalSession:
@@ -61,13 +80,19 @@ class PortalSession:
             waiter["results"] = results
             waiter["event"].set()
 
-    def _call(self, method: str, params) -> dict:
+    def _call(self, method: str, params, timeout: float = 20.0) -> dict:
         req = self.proxy.call_sync(
             method, params, Gio.DBusCallFlags.NONE, -1, None
         ).unpack()[0]
         ev = threading.Event()
         self._pending[req] = {"event": ev}
+        deadline = time.monotonic() + timeout
         while not ev.wait(0.05):
+            if time.monotonic() > deadline:
+                self._pending.pop(req, None)
+                raise RuntimeError(
+                    f"portal {method} timed out after {timeout:.0f}s"
+                )
             self.ctx.iteration(True)
         return self._pending.pop(req)
 
@@ -82,7 +107,7 @@ class PortalSession:
             ),
         )
         if r["code"] != 0:
-            raise RuntimeError(f"CreateSession failed: {r}")
+            raise RuntimeError(f"CreateSession failed: code {r['code']}")
         self.session_handle = r["results"]["session_handle"]
 
     def select_and_start(self, cursor_mode: int = 2) -> list:
@@ -93,14 +118,33 @@ class PortalSession:
             "cursor_mode": GLib.Variant("u", cursor_mode),  # 2 = embedded
             "persist_mode": GLib.Variant("u", 2),
         }
+        token = _load_restore_token()
+        if token:
+            opts["restore_token"] = GLib.Variant("s", token)
         self._call(
             "SelectSources",
             GLib.Variant("(oa{sv})", (self.session_handle, opts)),
         )
-        r = self._call("Start", GLib.Variant("(sa{sv})", ("", {})))
-        if r["code"] != 0:
-            raise RuntimeError(f"ScreenCast Start failed: {r}")
-        return r["results"]["streams"]
+        # Start(session_handle, parent_window, options); "" = no parent window.
+        # Long timeout: the user needs time to confirm the GNOME dialog.
+        r = self._call(
+            "Start",
+            GLib.Variant("(osa{sv})", (self.session_handle, "", {})),
+            timeout=180,
+        )
+        code = r["code"]
+        if code != 0:
+            reasons = {1: "cancelled by user", 2: "session closed"}
+            raise RuntimeError(
+                f"ScreenCast Start failed: {reasons.get(code, f'code {code}')}"
+            )
+        streams = r["results"]["streams"]
+        if not streams:
+            raise RuntimeError("no monitors selected")
+        new_token = r["results"].get("restore_token")
+        if new_token:
+            _save_restore_token(new_token)
+        return streams
 
     def open_pipewire_remote(self) -> int:
         res, fd_list = self.bus.call_with_unix_fd_list_sync(
@@ -134,15 +178,14 @@ class MonitorCapture:
         src = Gst.ElementFactory.make("pipewiresrc", "src")
         if src is None:
             raise RuntimeError("pipewiresrc not available (gstreamer1-plugins-good?)")
-        # The portal returns its own fd; if pipewiresrc supports it, use it,
-        # otherwise the classic path=<node_id>.
+        # The portal returns its own fd; if pipewiresrc supports it, use it.
+        # The target node id (path) must be set either way.
         if fd is not None:
             try:
                 src.set_property("fd", fd)
             except Exception:
-                src.set_property("path", self.node_id)
-        else:
-            src.set_property("path", self.node_id)
+                pass
+        src.set_property("path", self.node_id)
 
         conv = Gst.ElementFactory.make("videoconvert", "conv")
         scale = Gst.ElementFactory.make("videoscale", "scale")
@@ -150,8 +193,7 @@ class MonitorCapture:
         caps.set_property(
             "caps",
             Gst.Caps.from_string(
-                f"video/x-raw,format=I420,width={width},height={height},"
-                f"framerate={fps}/1"
+                f"video/x-raw,format=I420,width={width},height={height}"
             ),
         )
         sink = Gst.ElementFactory.make("appsink", "sink")
@@ -161,16 +203,18 @@ class MonitorCapture:
 
         for el in (src, conv, scale, caps, sink):
             pipe.add(el)
-        if not Gst.Element.link_many(src, conv, scale, caps, sink):
-            raise RuntimeError("failed to link pipeline")
+        chain = (src, conv, scale, caps, sink)
+        for a, b in zip(chain, chain[1:]):
+            if not a.link(b):
+                raise RuntimeError(f"failed to link {a.name} -> {b.name}")
 
         self.pipeline = pipe
         self.sink = sink
         pipe.set_state(Gst.State.PLAYING)
 
     def pull_frame(self) -> np.ndarray | None:
-        """Return one I420 frame as ndarray (h*3/2, w), or None."""
-        sample = self.sink.emit("pull-sample")
+        """Return one I420 frame as ndarray (h*3/2, w), or None (non-blocking)."""
+        sample = self.sink.emit("try-pull-sample", 50 * Gst.MSECOND)
         if sample is None:
             return None
         buf = sample.get_buffer()
@@ -188,6 +232,23 @@ class MonitorCapture:
 
     def stop(self) -> None:
         self.pipeline.set_state(Gst.State.NULL)
+
+    def pop_error(self) -> str | None:
+        """Return the last GStreamer error/warning from the bus, if any."""
+        bus = self.pipeline.get_bus()
+        msg = bus.pop_filtered(
+            Gst.MessageType.ERROR | Gst.MessageType.WARNING
+        )
+        if msg is None:
+            return None
+        try:
+            if msg.type == Gst.MessageType.WARNING:
+                e, dbg = msg.parse_warning()
+                return f"WARNING: {e.message} | {dbg}"
+            e, dbg = msg.parse_error()
+            return f"ERROR: {e.message} | {dbg}"
+        except Exception:
+            return str(msg.type)
 
 
 class CaptureTrack(VideoStreamTrack):

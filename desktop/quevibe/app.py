@@ -51,22 +51,30 @@ class Backend:
         return asyncio.run_coroutine_threadsafe(coro, self.loop)
 
     async def start_sharing(self) -> None:
-        def _do():
-            self.capture.start()
-        await self.loop.run_in_executor(None, _do)
-        ips = await self.loop.run_in_executor(
-            None, self.announcer.start, self._name(), self.settings.monitors,
-            self.settings.tailscale,
-        )
-        self._status(f"Sharing on: {ips['lan_ip']}"
-                     + (f" / tailscale {ips['ts_ip']}" if ips["ts_ip"] else ""))
+        try:
+            def _do():
+                self.capture.start()
+            await self.loop.run_in_executor(None, _do)
+            ips = await self.loop.run_in_executor(
+                None, self.announcer.start, self._name(), self.settings.monitors,
+                self.settings.tailscale,
+            )
+            self._status(f"Sharing on: {ips['lan_ip']}"
+                         + (f" / tailscale {ips['ts_ip']}" if ips["ts_ip"] else ""))
+        except Exception as e:
+            log.exception("start_sharing failed")
+            self._status(f"Error: {e}")
 
     async def stop_sharing(self) -> None:
-        def _do():
-            self.capture.stop()
-        await self.loop.run_in_executor(None, _do)
-        await self.loop.run_in_executor(None, self.announcer.stop)
-        self._status("Sharing off")
+        try:
+            def _do():
+                self.capture.stop()
+            await self.loop.run_in_executor(None, _do)
+            await self.loop.run_in_executor(None, self.announcer.stop)
+            self._status("Sharing off")
+        except Exception as e:
+            log.exception("stop_sharing failed")
+            self._status(f"Error: {e}")
 
     def _on_capture_change(self) -> None:
         if self.server is not None:
@@ -83,6 +91,7 @@ class QueVibeWindow(Adw.ApplicationWindow):
         self.settings = settings
         self.backend = backend
         self.set_default_size(560, 680)
+        self._syncing = False
 
         self.backend.on_status = self._on_status
 
@@ -172,6 +181,8 @@ class QueVibeWindow(Adw.ApplicationWindow):
     # ---------- handlers ----------
 
     def _on_share_toggled(self, switch, _param) -> None:
+        if self._syncing:
+            return
         active = switch.get_active()
         self.settings.enabled = active
         save(self.settings)
@@ -197,6 +208,16 @@ class QueVibeWindow(Adw.ApplicationWindow):
             self.backend.call(self.backend.start_sharing())
 
     def _on_status(self, text: str) -> bool:
+        if text.startswith("Error:"):
+            # surface the error and revert the switch without re-triggering
+            self.status_row.set_subtitle(text)
+            self.title.set_subtitle("not sharing")
+            self._syncing = True
+            self.share_switch.set_active(False)
+            self._syncing = False
+            self.settings.enabled = False
+            save(self.settings)
+            return GLib.SOURCE_REMOVE
         self.status_row.set_subtitle(text)
         self.title.set_subtitle("sharing" if text.startswith("Sharing on") else "not sharing")
         return GLib.SOURCE_REMOVE

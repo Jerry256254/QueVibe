@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- QueVibe · Midnight theme -->
+    <color name="paper">#14100C</color>
+    <color name="surface">#211B15</color>
+    <color name="surfaceActive">#2A2219</color>
+    <color name="hairline">#362D24</color>
+    <color name="accent">#F5B54A</color>
+    <color name="textPrimary">#F5EFE6</color>
+    <color name="textSecondary">#A99E8F</color>
+    <color name="textOnAccent">#171208</color>
+    <color name="danger">#E0684B</color>
+    <color name="ic_launcher_bg">#14100C</color>
+</resources>
