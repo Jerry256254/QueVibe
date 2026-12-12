@@ -27,10 +27,11 @@ Protocol details: [docs/protocol.md](docs/protocol.md)
 ## Layout
 
 - `desktop/` — Python app for Fedora (GTK4/libadwaita), packaged as RPM
-- `quest/` — Unity project for Quest (OpenXR + Unity WebRTC), built as APK via CI
+- `quest/` — Unity project for Quest (OpenXR + Unity WebRTC) — needs Unity license secrets for CI
+- `quest-android/` — native Android Quest client (Kotlin/WebRTC) — builds in CI with no license
 - `rpm/` — RPM spec for the desktop app
-- `docs/` — protocol + APK build workflow (`quest-apk.workflow.yml`)
-- `dist/` — built artifacts (RPM; APK once CI runs)
+- `docs/` — protocol
+- `dist/` — built artifacts (RPM + APK)
 
 ## Quick start — desktop (Fedora)
 
@@ -50,11 +51,16 @@ The first start shows the GNOME portal dialog — approve it.
 
 ## Quest
 
-Open `quest/` in Unity 6 (see [quest/README.md](quest/README.md)), or download the
-APK built by GitHub Actions ([.github/workflows/quest-apk.yml](.github/workflows/quest-apk.yml))
-from the repository's Actions artifacts / releases. The workflow needs the
-repository secrets `UNITY_LICENSE`, `UNITY_EMAIL`, `UNITY_PASSWORD`
-(free Unity Personal license, see [quest/README.md](quest/README.md)).
+Two clients, pick one:
+
+- **Native Android app** (`quest-android/`) — installs as a 2D windowed app,
+  APK built by CI with **no Unity license**: download `QueVibe-Quest-0.1.0.apk`
+  from [releases](https://github.com/Jerry256254/QueVibe/releases) and sideload
+  (`adb install` or SideQuest). See [quest-android/README.md](quest-android/README.md).
+- **Unity VR app** (`quest/`) — floating multi-window panels in 3D space; built
+  by the `Build Quest APK` workflow once the repository secrets
+  `UNITY_LICENSE`, `UNITY_EMAIL`, `UNITY_PASSWORD` are set
+  (see [quest/README.md](quest/README.md)).
 
 ## Rebuilding the RPM
 
