@@ -51,10 +51,10 @@ The first start shows the GNOME portal dialog — approve it.
 ## Quest
 
 Open `quest/` in Unity 6 (see [quest/README.md](quest/README.md)), or download the
-APK built by GitHub Actions from the repository's Actions artifacts / releases.
-The workflow file lives at [docs/quest-apk.workflow.yml](docs/quest-apk.workflow.yml) —
-copy it to `.github/workflows/quest-apk.yml` (via the GitHub web UI, or after
-`gh auth refresh -s workflow`) to enable automatic APK builds.
+APK built by GitHub Actions ([.github/workflows/quest-apk.yml](.github/workflows/quest-apk.yml))
+from the repository's Actions artifacts / releases. The workflow needs the
+repository secrets `UNITY_LICENSE`, `UNITY_EMAIL`, `UNITY_PASSWORD`
+(free Unity Personal license, see [quest/README.md](quest/README.md)).
 
 ## Rebuilding the RPM
 
