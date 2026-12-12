@@ -29,7 +29,7 @@ Protocol details: [docs/protocol.md](docs/protocol.md)
 - `desktop/` — Python app for Fedora (GTK4/libadwaita), packaged as RPM
 - `quest/` — Unity project for Quest (OpenXR + Unity WebRTC), built as APK via CI
 - `rpm/` — RPM spec for the desktop app
-- `docs/` — protocol
+- `docs/` — protocol + APK build workflow (`quest-apk.workflow.yml`)
 - `dist/` — built artifacts (RPM; APK once CI runs)
 
 ## Quick start — desktop (Fedora)
@@ -51,8 +51,10 @@ The first start shows the GNOME portal dialog — approve it.
 ## Quest
 
 Open `quest/` in Unity 6 (see [quest/README.md](quest/README.md)), or download the
-APK built by GitHub Actions (`.github/workflows/quest-apk.yml`) from the
-repository's Actions artifacts / releases.
+APK built by GitHub Actions from the repository's Actions artifacts / releases.
+The workflow file lives at [docs/quest-apk.workflow.yml](docs/quest-apk.workflow.yml) —
+copy it to `.github/workflows/quest-apk.yml` (via the GitHub web UI, or after
+`gh auth refresh -s workflow`) to enable automatic APK builds.
 
 ## Rebuilding the RPM
 

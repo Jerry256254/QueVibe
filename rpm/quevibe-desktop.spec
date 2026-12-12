@@ -6,10 +6,7 @@ License:        MIT
 URL:            https://github.com/Jerry256254/QueVibe
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
-Requires:       python3-gobject gtk4 libadwaita pipewire avahi avahi-tools tailscale \
-                gstreamer1-plugins-base gstreamer1-plugins-good \
-                gstreamer1-plugins-bad gstreamer1-plugins-ugly \
-                python3-aiohttp python3-numpy python3-av python3-aiortc
+Requires:       python3-gobject gtk4 libadwaita pipewire avahi avahi-tools tailscale gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad gstreamer1-plugins-ugly python3-aiohttp python3-numpy python3-av python3-aiortc
 
 %description
 QueVibe desktop captures monitors of a GNOME (Wayland) session via

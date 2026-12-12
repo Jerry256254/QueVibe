@@ -35,8 +35,9 @@ VR app for Meta Quest: automatically finds PCs on the network (mDNS
 
 ## Build via CI (APK)
 
-`.github/workflows/quest-apk.yml` builds the APK with game-ci/unity-builder on
-GitHub runners. It needs three repository secrets (a free Unity Personal
+`docs/quest-apk.workflow.yml` builds the APK with game-ci/unity-builder on
+GitHub runners — copy it to `.github/workflows/quest-apk.yml` (web UI, or
+`gh auth refresh -s workflow` then push). It needs three repository secrets (a free Unity Personal
 license works): `UNITY_LICENSE`, `UNITY_EMAIL`, `UNITY_PASSWORD`
 (see https://game.ci/docs/github/builder). Then run the workflow manually
 (Actions → "Build Quest APK") or push a `v*` tag; the APK lands in the
