@@ -1,0 +1,83 @@
+name: Release (RPM + APK)
+
+# Every v* tag produces a full release: the Fedora desktop RPM AND the Quest
+# APK, both always — even when only one of them changed — plus SHA256SUMS.txt.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then V="$(cat VERSION)"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+        id: v
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+
+  build-rpm:
+    needs: version
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build deps
+        run: dnf install -y rpm-build python3-pip tar findutils
+      - name: Build RPM (vendored Python deps)
+        env:
+          QUEVIBE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sed -i "s/^Version:.*/Version:        $QUEVIBE_VERSION/" rpm/quevibe-desktop.spec
+          ./rpm/build.sh
+          cp "$HOME"/rpmbuild/RPMS/x86_64/*.rpm .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-rpm
+          path: '*.rpm'
+
+  build-apk:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Build Quest APK
+        run: gradle -p quest-android :app:assembleDebug --no-daemon --stacktrace
+      - name: Rename APK
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: cp quest-android/app/build/outputs/apk/debug/app-debug.apk "QueVibe-Quest-$V.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: 'QueVibe-Quest-*.apk'
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-rpm, build-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'release-*'
+          merge-multiple: true
+          path: out
+      - name: Checksums
+        run: cd out && sha256sum * > SHA256SUMS.txt
+      - name: Attach RPM + APK + SHA256SUMS to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: 'out/*'

@@ -3,11 +3,12 @@
 # inside the package, so every runtime dependency comes from official Fedora
 # repos and `sudo dnf install ./quevibe-desktop-*.rpm` resolves on its own.
 #
-# Usage:  ./rpm/build.sh
+# Usage:  ./rpm/build.sh          (version from the VERSION file)
+#         QUEVIBE_VERSION=1.2.3 ./rpm/build.sh   (override, e.g. in CI)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=0.2.0
+VERSION="${QUEVIBE_VERSION:-$(cat VERSION)}"
 BUILD=.rpm-build
 VENDOR="$BUILD/vendor"
 STAGE="$BUILD/stage/quevibe-desktop-$VERSION"

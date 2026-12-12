@@ -2,9 +2,12 @@ name: Build Quest APK (Gradle)
 
 # Builds the native Android Quest client (quest-android/) — no Unity license
 # needed. The APK installs on Meta Quest as a 2D windowed app.
+# Dev builds of the Quest APK (artifacts only).
+# Tag releases are handled by release.yml, which always ships RPM + APK.
 on:
   workflow_dispatch:
   push:
+    branches: [ main ]
     paths:
       - 'quest-android/**'
       - '.github/workflows/quest-apk-gradle.yml'
@@ -34,9 +37,3 @@ jobs:
         with:
           name: QueVibe-Quest-APK
           path: QueVibe-Quest-0.2.1.apk
-
-      - name: Attach APK to release (on tags)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: QueVibe-Quest-0.2.1.apk

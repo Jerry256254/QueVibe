@@ -78,3 +78,5 @@ dependencies are only packages from **official Fedora repositories** and
 - Discovery requires Avahi (`avahi-daemon`) and the Quest seeing the same network
   (or Tailscale with `--accept-dns`).
 - WebRTC runs without STUN (host candidates) — fine for LAN/Tailscale.
+- **Releases:** every tag `v*` ships the RPM *and* the APK automatically
+  (see [docs/RELEASE.md](docs/RELEASE.md) and `.github/workflows/release.yml`).
