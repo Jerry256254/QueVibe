@@ -1,6 +1,6 @@
 Name:           quevibe-desktop
-Version:        0.1.0
-Release:        3%{?dist}
+Version:        0.2.0
+Release:        1%{?dist}
 Summary:        Stream GNOME screens to a Meta Quest (QueVibe)
 License:        MIT
 URL:            https://github.com/Jerry256254/QueVibe
